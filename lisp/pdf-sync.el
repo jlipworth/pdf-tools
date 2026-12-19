@@ -648,6 +648,7 @@ Needs to have `pdf-sync-backward-debug-minor-mode' enabled."
 ;; * Forward search (TeX -> PDF)
 ;; * ================================================================== *
 
+;;;###autoload
 (defun pdf-sync-forward-search (&optional line column)
   "Display the PDF location corresponding to LINE, COLUMN."
   (interactive)
@@ -657,14 +658,15 @@ Needs to have `pdf-sync-backward-debug-minor-mode' enabled."
                       (find-file-noselect pdf))))
       (with-selected-window (display-buffer
                              buffer pdf-sync-forward-display-action)
-        (pdf-util-assert-pdf-window)
         (when page
-	  (pdf-view-goto-page page (selected-window))
-	  (when y1
-	    (let ((top (* y1 (cdr (pdf-view-image-size)))))
-	      (pdf-util-tooltip-arrow (round top))))))
-      (with-current-buffer buffer
-        (run-hooks 'pdf-sync-forward-hook)))))
+          (pdf-util-assert-pdf-window)
+          (pdf-view-goto-page page (selected-window))
+          (when y1
+            (let ((top (* y1 (cdr (pdf-view-image-size)))))
+              (pdf-util-tooltip-arrow (round top))))))
+      (when (pdf-util-pdf-buffer-p buffer)
+        (with-current-buffer buffer
+          (run-hooks 'pdf-sync-forward-hook))))))
 
 (defun pdf-sync-forward-correlate (&optional line column)
   "Find the PDF location corresponding to LINE, COLUMN.
@@ -678,18 +680,18 @@ and Y2 may be nil, if the destination could not be found."
 
   (let* ((pdf (expand-file-name
                (with-no-warnings (TeX-master-file "pdf"))))
-         (sfilename (pdf-sync-synctex-file-name
-                     (buffer-file-name) pdf)))
+         (source (buffer-file-name (or (buffer-base-buffer) (current-buffer))))
+         (sfilename (and source
+                         (pdf-sync-synctex-file-name source pdf))))
     (cons pdf
-	  (condition-case error
-	      (let-alist (pdf-info-synctex-forward-search
-			  (or sfilename
-			      (buffer-file-name))
-			  line column pdf)
-		(cons .page .edges))
-	    (error
-	     (message "%s" (error-message-string error))
-	     (list nil nil nil nil nil))))))
+          (condition-case error
+              (let-alist (pdf-info-synctex-forward-search
+                          (or sfilename source)
+                          line column pdf)
+                (cons .page .edges))
+            (error
+             (message "%s" (error-message-string error))
+             (list nil nil nil nil nil))))))
 
 
 
