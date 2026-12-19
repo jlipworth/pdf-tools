@@ -732,42 +732,87 @@ See also `pdf-sync-locate-synctex-file'."
           (file-if-exists-p
            (expand-file-name (concat "\"" basename "\"" ".synctex")))))))
 
+(defvar pdf-sync--synctex-input-cache nil
+  "Bounded LRU alist caching SyncTeX `Input:' filenames per database file.
+
+Each element has the form (SYNCTEX KEY . FILES), where SYNCTEX is
+the expanded database pathname, KEY identifies the target file's
+attributes, and FILES is the ordered list of input filenames
+recorded in the SyncTeX file.")
+
+(defvar pdf-sync--synctex-input-cache-limit 16
+  "Maximum number of SyncTeX databases kept in `pdf-sync--synctex-input-cache'.")
+
+(defun pdf-sync--synctex-input-files (synctex)
+  "Return the ordered list of `Input:' filenames in SYNCTEX.
+
+Results are cached in `pdf-sync--synctex-input-cache' and
+automatically refreshed when SYNCTEX's target file changes, without
+leaving a file-visiting buffer open."
+  (let* ((truename (file-truename synctex))
+         (attrs (file-attributes truename)))
+    (when attrs
+      (let* ((key (list truename
+                        (file-attribute-modification-time attrs)
+                        (file-attribute-status-change-time attrs)
+                        (file-attribute-size attrs)
+                        (file-attribute-inode-number attrs)))
+             (entry (assoc synctex pdf-sync--synctex-input-cache)))
+        (if (and entry (equal (cadr entry) key))
+            (progn
+              (unless (eq entry (car pdf-sync--synctex-input-cache))
+                (setq pdf-sync--synctex-input-cache
+                      (cons entry (delq entry pdf-sync--synctex-input-cache))))
+              (cddr entry))
+          (condition-case nil
+              (let ((jka-compr-verbose nil)
+                    valid-p files)
+                (with-temp-buffer
+                  (insert-file-contents synctex)
+                  (goto-char (point-min))
+                  (setq valid-p (looking-at-p "SyncTeX Version:"))
+                  (while (search-forward "Input" nil t)
+                    (goto-char (line-beginning-position))
+                    (when (looking-at "^ *Input *: *[^:\n]+ *:\\(.+\\)$")
+                      (push (match-string-no-properties 1) files))
+                    (forward-line 1)))
+                (when (or valid-p files)
+                  (setq files (nreverse files))
+                  (let ((new-entry (cons synctex (cons key files))))
+                    (setq pdf-sync--synctex-input-cache
+                          (cons new-entry
+                                (if entry
+                                    (delq entry pdf-sync--synctex-input-cache)
+                                  pdf-sync--synctex-input-cache)))
+                    (when (> (length pdf-sync--synctex-input-cache)
+                             pdf-sync--synctex-input-cache-limit)
+                      (setcdr (nthcdr (1- pdf-sync--synctex-input-cache-limit)
+                                      pdf-sync--synctex-input-cache)
+                              nil)))
+                  files))
+            (file-error nil)))))))
+
 (defun pdf-sync-synctex-file-name (filename pdffile)
   "Find SyncTeX filename corresponding to FILENAME in the context of PDFFILE.
 
 This function consults the synctex.gz database of PDFFILE and
 searches for a filename, which is `file-equal-p' to FILENAME.
 The first such filename is returned, or nil if none was found."
-
-  (when (file-exists-p filename)
+  (when (and (stringp filename)
+             (file-exists-p filename))
     (setq filename (expand-file-name filename))
     (let* ((synctex (pdf-sync-locate-synctex-file pdffile))
-           (basename (file-name-nondirectory filename))
-           (regexp (format "^ *Input *: *[^:\n]+ *:\\(.*%s\\)$"
-                           (regexp-quote basename)))
-           (jka-compr-verbose nil))
+           (basename (file-name-nondirectory filename)))
       (when (and synctex
                  (file-readable-p synctex))
-        (with-current-buffer (find-file-noselect synctex :nowarn)
-          (unless (or (verify-visited-file-modtime)
-                      (buffer-modified-p))
-            (revert-buffer :ignore-auto :noconfirm)
-            (goto-char (point-min)))
-          ;; Keep point in front of the found filename. It will
-          ;; probably be queried for again next time.
-          (let ((beg (point))
-                (end (point-max)))
-            (catch 'found
-              (dotimes (_x 2)
-                (while (re-search-forward regexp end t)
-                  (let ((syncname (match-string-no-properties 1)))
-                    (when (and (file-exists-p syncname)
-                               (file-equal-p filename syncname))
-                      (goto-char (line-beginning-position))
-                      (throw 'found syncname))))
-                (setq end beg
-                      beg (point-min))
-                (goto-char beg)))))))))
+        (setq synctex (expand-file-name synctex))
+        (let ((default-directory (file-name-directory synctex)))
+          (cl-find-if
+           (lambda (syncname)
+             (and (string-suffix-p basename syncname t)
+                  (file-exists-p syncname)
+                  (file-equal-p filename syncname)))
+           (pdf-sync--synctex-input-files synctex)))))))
 
 (provide 'pdf-sync)
 ;;; pdf-sync.el ends here
